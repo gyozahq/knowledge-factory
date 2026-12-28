@@ -24,9 +24,9 @@ def build(client=None) -> MCPServer:
 
     @server.tool(name="flag_knowledge", description=DESCRIPTION)
     def flag_knowledge(topic: str, problem: str, suggestion: str = "") -> str:
-        from langsmith import Client
+        from .hub import make_client
 
-        return record_flag(client or Client(), settings().flags_project, topic, problem, suggestion,
+        return record_flag(client or make_client(), settings().flags_project, topic, problem, suggestion,
                            agent=os.environ.get("KF_AGENT_NAME", "mcp"),
                            person=os.environ.get("KF_PERSON", os.environ.get("USER", "")))
 

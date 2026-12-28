@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 
 from .config import label_scope, load_org, settings
-from .hub import PRODUCTION, STAGING, Store
+from .hub import PRODUCTION, STAGING, Store, is_local, make_client
 from .traces import pseudonym
 
 
@@ -39,6 +39,8 @@ def _model(name):
 
 def _trace_factory() -> None:
     """Trace the factory's own runs to their own project, so their cost shows in kf metrics."""
+    if is_local():
+        return
     os.environ.setdefault("LANGSMITH_TRACING", "true")
     os.environ["LANGSMITH_PROJECT"] = os.environ.get("KF_FACTORY_PROJECT", "knowledge-factory")
 
@@ -50,8 +52,8 @@ def cmd_setup(a) -> int:
 
     from .setup import setup
 
-    email = a.email or input("Your work email (kept as an anonymous label): ").strip()
-    key = os.environ.get("LANGSMITH_API_KEY") or getpass.getpass("LangSmith API key: ").strip()
+    key = "" if a.local else os.environ.get("LANGSMITH_API_KEY") or getpass.getpass("LangSmith API key (empty keeps everything on this computer): ").strip()
+    email = a.email or (input("Your work email (kept as an anonymous label): ").strip() if key else getpass.getuser())
     for line in setup(email, key, a.endpoint, a.company, a.only, a.dry_run, a.nightly):
         print(line)
     return 0
@@ -153,11 +155,9 @@ def cmd_status(a) -> int:
 
 
 def cmd_metrics(a) -> int:
-    from langsmith import Client
-
     from . import metrics
 
-    print(metrics.render(metrics.weekly(Client(), settings().trace_projects, a.weeks)))
+    print(metrics.render(metrics.weekly(make_client(), settings().trace_projects, a.weeks)))
     return 0
 
 
@@ -271,6 +271,7 @@ def parser() -> argparse.ArgumentParser:
     sub.add_parser("flag-server", help="the flag_knowledge MCP server (stdio)").set_defaults(fn=cmd_flag_server)
     s = sub.add_parser("setup", help="connect every agent on this machine (Claude Code, Codex, OpenCode)")
     s.add_argument("--email", default=None)
+    s.add_argument("--local", action="store_true", help="keep everything on this computer, with no LangSmith account")
     s.add_argument("--company", default="", help="your company's hub prefix, from whoever runs the factory")
     s.add_argument("--endpoint", default=os.environ.get("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com"))
     s.add_argument("--only", nargs="*", choices=["claude", "codex", "opencode"], default=None)

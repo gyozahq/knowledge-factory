@@ -364,6 +364,47 @@ def test_setup_connects_every_agent_and_keeps_the_config_valid(monkeypatch, tmp_
     assert any("model claude-code" in ln for ln in log)
 
 
+def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_path):
+    import tomllib
+
+    from knowledge_factory import flags, hub, views
+    from knowledge_factory import setup as s
+    from knowledge_factory.loop import watch
+
+    monkeypatch.setattr(s, "HOME", tmp_path / "home")
+    monkeypatch.setattr(s.shutil, "which", lambda name: None)
+    s.setup("maya")
+    env = tomllib.loads((tmp_path / "home/kf.toml").read_text())["env"]
+    assert env["KF_STORE"] == "local" and "LANGSMITH_API_KEY" not in env
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
+
+    store, mine = Store("acme"), f"person:{MAYA}"
+    store.mem(mine).note("Prefers short answers.")
+    assert Store("acme").mem(mine).load()["notes"][0]["text"] == "Prefers short answers."
+    flags.record_flag(hub.make_client(), "flags", "fiscal year", "It starts in July", person="maya")
+    assert traces.flags(hub.make_client(), "flags")[0]["topic"] == "fiscal year"
+
+    chat(ls, "maya", "t-1")  # chats with a correction, as the local chat reader would return them
+    chat(ls, "maya", "t-2")
+    convs = traces.recent_conversations(ls, ["claude-code"], 24, 300, reader)
+    monkeypatch.setattr(traces, "local_conversations", lambda *_: convs)
+    watch(curator(f"{mine}/skills/fiscal-year/SKILL.md"), ORG, store, reader=reader)
+    people.pull_here(ORG, store, MAYA, "codex", tmp_path / "next-chat")
+    assert (tmp_path / "next-chat/.agents/skills/fiscal-year").exists()  # the next chat starts with the lesson
+
+    kb = store.kb(mine)
+    first = kb.pull()
+    kb.promote(first.commit)
+    kb.push({"goals.md": "Ship."}, parent=first.commit)
+    assert kb.version(hub.PRODUCTION) == first.commit and "goals.md" not in kb.pull(hub.PRODUCTION).files
+    kb.promote(kb.pull().commit)
+    assert "goals.md" in kb.pull(hub.PRODUCTION).files
+    lesson = next(x for x in views.lessons(ORG, store, "maya") if x["scope"] == mine)["lessons"]
+    assert {x["status"] for x in lesson} == {"production"}
+
+
 def test_the_flag_server_speaks_mcp_over_stdio():
     import anyio
     from mcp import ClientSession

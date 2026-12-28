@@ -68,15 +68,18 @@ def write_config(email: str, key: str, endpoint: str, company: str, dry: bool, l
     if company:
         text = "\n".join(f'hub_prefix = "{company}"' if ln.startswith("hub_prefix") else ln
                          for ln in text.splitlines()) + "\n"
-    env = {"KF_PERSON": email, "KF_TRACE_PERSON": email, "LANGSMITH_API_KEY": key,
-           "LANGSMITH_ENDPOINT": endpoint, "KF_TRACE_PROJECTS": "claude-code,codex,opencode"}
+    env = {"KF_PERSON": email, "KF_TRACE_PERSON": email, "KF_TRACE_PROJECTS": "claude-code,codex,opencode"}
+    if key:
+        env |= {"LANGSMITH_API_KEY": key, "LANGSMITH_ENDPOINT": endpoint, "KF_STORE": "langsmith", "KF_CHAT_SOURCE": "auto"}
+    else:
+        env |= {"KF_STORE": "local", "KF_CHAT_SOURCE": "local", "KF_UNTESTED": "1"}
     plan = next((a for cli, a in (("claude", "claude-code"), ("codex", "codex"), ("cursor-agent", "cursor"))
                  if shutil.which(cli)), None)
     if "KF_MODEL" not in tomllib.loads(text).get("env", {}) and plan:
         env["KF_MODEL"] = plan  # the nightly run uses the person's own agent plan, not a small local model
     text = set_env(text, env)
     tomllib.loads(text)  # never write a file that does not parse
-    log.append(f"wrote {path} (your label, LangSmith key, company, model {tomllib.loads(text)['env'].get('KF_MODEL', 'default')})")
+    log.append(f"wrote {path} (your label, {"your LangSmith" if key else "kept on this computer"}, model {tomllib.loads(text)['env'].get('KF_MODEL', 'default')})")
     if not dry:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -93,6 +96,8 @@ def claude(email: str, key: str, endpoint: str, dry: bool, log: list[str]) -> No
     _run(["claude", "mcp", "remove", "-s", "user", SERVER], dry, [])
     _run(["claude", "mcp", "add", "-s", "user", SERVER, "-e", "KF_AGENT_NAME=claude-code", "-e",
           f"KF_PERSON={email}", "--", *server], dry, log)
+    if not key:
+        return
     _run(["claude", "plugin", "marketplace", "add", CLAUDE_MARKET[0]], dry, log)
     _run(["claude", "plugin", "install", CLAUDE_MARKET[1]], dry, log)
     _merge_json(Path.home() / ".claude" / "langsmith.json", tracing_file(email, key, endpoint, "claude-code"), dry)
@@ -104,6 +109,8 @@ def codex(email: str, key: str, endpoint: str, dry: bool, log: list[str]) -> Non
     _run(["codex", "mcp", "remove", SERVER], dry, [])
     _run(["codex", "mcp", "add", SERVER, "--env", "KF_AGENT_NAME=codex", "--env", f"KF_PERSON={email}",
           "--", *server], dry, log)
+    if not key:
+        return
     _run(["codex", "plugin", "marketplace", "add", CODEX_MARKET[0]], dry, log)
     _run(["codex", "plugin", "add", CODEX_MARKET[1]], dry, log)
     _merge_json(Path.home() / ".codex" / "langsmith.json", tracing_file(email, key, endpoint, "codex"), dry)
@@ -119,12 +126,14 @@ def opencode(email: str, key: str, endpoint: str, dry: bool, log: list[str]) -> 
     mcp = data.setdefault("mcp", {})
     (mcp.setdefault("servers", {}) if "servers" in mcp else mcp)[SERVER] = server
     plugins = data.setdefault("plugins", [])
-    if OPENCODE_PLUGIN not in plugins and {"package": OPENCODE_PLUGIN} not in plugins:
+    if key and OPENCODE_PLUGIN not in plugins and {"package": OPENCODE_PLUGIN} not in plugins:
         plugins.append(OPENCODE_PLUGIN)
     if not dry:
         home.mkdir(parents=True, exist_ok=True)
         cfg.write_text(json.dumps(data, indent=2) + "\n")
-    log.append(f"wrote {cfg} (factory server + LangChain tracing plugin)")
+    log.append(f"wrote {cfg} (factory server)")
+    if not key:
+        return
     _merge_json(home / "langsmith.json", tracing_file(email, key, endpoint, "opencode"), dry)
     log.append("wrote ~/.config/opencode/langsmith.json (tracing on)")
 
@@ -165,7 +174,7 @@ def nightly(dry: bool, log: list[str], hour: int = 3, minute: int = 17) -> None:
             subprocess.run(["crontab", "-"], input=keep + line + "\n", text=True, check=False)
 
 
-def setup(email: str, key: str, endpoint: str = "https://api.smith.langchain.com", company: str = "",
+def setup(email: str, key: str = "", endpoint: str = "https://api.smith.langchain.com", company: str = "",
           only: list[str] | None = None, dry: bool = False, run_nightly: bool = False) -> list[str]:
     log: list[str] = []
     write_config(email, key, endpoint, company, dry, log)

@@ -450,9 +450,9 @@ def flag_tool(agent_name: str = "", person: str = "", client=None):
 
     @tool(description=FLAG_DESCRIPTION)
     def flag_knowledge(topic: str, problem: str, suggestion: str = "") -> str:
-        from langsmith import Client
+        from .hub import make_client
 
-        return record_flag(client or Client(), settings().flags_project, topic, problem, suggestion,
+        return record_flag(client or make_client(), settings().flags_project, topic, problem, suggestion,
                            agent=agent_name, person=person)
 
     return flag_knowledge

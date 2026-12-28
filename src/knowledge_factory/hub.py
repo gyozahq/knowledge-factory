@@ -4,6 +4,7 @@ is a new version; `production` is what agents load and `staging` waits for appro
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import dataclass
@@ -25,6 +26,22 @@ FILE = re.compile(r"^(goals\.md|domain/[a-z0-9][a-z0-9-]*\.md|"
 PENDING = "proposals/replay-test.json"   # a costly test waiting for a person's OK
 REVIEW = "proposals/needs-review.json"   # a change the test could not judge, waiting for a person
 PROPOSAL = re.compile(r"^proposals/[a-z0-9][a-z0-9-]*\.json$")
+
+
+def is_local() -> bool:
+    """Whether knowledge is kept on this computer instead of in LangSmith."""
+    return os.environ.get("KF_STORE") == "local"
+
+
+def make_client(**options):
+    """Where knowledge, memory and flags live: this computer, or the person's LangSmith."""
+    if is_local():
+        from .local_store import LocalStore
+
+        return LocalStore()
+    from langsmith import Client
+
+    return Client(**options)
 
 
 def project_of(folder: str | Path) -> str:
@@ -65,10 +82,8 @@ class Knowledge:
     """Read, write and promote one scope's repo."""
 
     def __init__(self, repo: str, client=None):
-        from langsmith import Client
-
         self.repo = repo
-        self.client = client or Client()
+        self.client = client or make_client()
 
     def pull(self, version: str | None = None) -> Snapshot:
         """`version` is a commit hash or a tag; None means the latest commit."""
