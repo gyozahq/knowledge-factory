@@ -7,6 +7,7 @@ plugin, so the person's chats reach LangSmith. After that, everything is done by
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -16,8 +17,10 @@ import tomllib
 from pathlib import Path
 
 from .config import HOME
+from .models import DEFAULT
 
 SERVER = "knowledge-factory"
+PLAN_CLI = {"claude-code": "claude", "codex": "codex", "cursor": "cursor-agent"}
 CLAUDE_MARKET = ("langchain-ai/langsmith-claude-code-plugins", "langsmith-tracing@langsmith-claude-code-plugins")
 CODEX_MARKET = ("langchain-ai/langsmith-codex-plugins", "tracing@langsmith-codex-plugins")
 OPENCODE_PLUGIN = "@langchain/langsmith-opencode"
@@ -44,13 +47,16 @@ def _run(cmd: list[str], dry: bool, log: list[str]) -> bool:
     return done.returncode == 0
 
 
-def set_env(text: str, values: dict[str, str]) -> str:
-    """Set keys in the [env] table of a kf.toml, leaving every other line as it is."""
+def set_env(text: str, values: dict[str, str], drop: tuple[str, ...] = ()) -> str:
+    """Set or drop keys in the [env] table of a kf.toml, leaving every other line as it is."""
     lines = text.splitlines()
     if "[env]" not in (ln.strip() for ln in lines):
         lines += ["", "[env]"]
     start = next(i for i, ln in enumerate(lines) if ln.strip() == "[env]")
     end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("[")), len(lines))
+    kept = [ln for ln in lines[start + 1:end] if ln.split("=")[0].strip() not in drop]
+    lines[start + 1:end] = kept
+    end = start + 1 + len(kept)
     for k, v in values.items():
         row = f"{k} = {json.dumps(v)}"
         hit = next((i for i in range(start + 1, end) if lines[i].split("=")[0].strip() == k), None)
@@ -62,7 +68,8 @@ def set_env(text: str, values: dict[str, str]) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
-def write_config(email: str, key: str, endpoint: str, company: str, dry: bool, log: list[str]) -> Path:
+def write_config(email: str, key: str, endpoint: str, company: str, dry: bool, log: list[str]) -> str:
+    """Write kf.toml and return the model the nightly run will use."""
     path = HOME / "kf.toml"
     text = path.read_text() if path.exists() else f'hub_prefix = "{company or "company"}"\n'
     if company:
@@ -73,18 +80,52 @@ def write_config(email: str, key: str, endpoint: str, company: str, dry: bool, l
         env |= {"LANGSMITH_API_KEY": key, "LANGSMITH_ENDPOINT": endpoint, "KF_STORE": "langsmith", "KF_CHAT_SOURCE": "auto"}
     else:
         env |= {"KF_STORE": "local", "KF_CHAT_SOURCE": "local", "KF_UNTESTED": "1"}
-    plan = next((a for cli, a in (("claude", "claude-code"), ("codex", "codex"), ("cursor-agent", "cursor"))
-                 if shutil.which(cli)), None)
+    plan = next((a for a, cli in PLAN_CLI.items() if shutil.which(cli)), None)
     if "KF_MODEL" not in tomllib.loads(text).get("env", {}) and plan:
         env["KF_MODEL"] = plan  # the nightly run uses the person's own agent plan, not a small local model
-    text = set_env(text, env)
-    tomllib.loads(text)  # never write a file that does not parse
-    log.append(f"wrote {path} (your label, {"your LangSmith" if key else "kept on this computer"}, model {tomllib.loads(text)['env'].get('KF_MODEL', 'default')})")
+    text = set_env(text, env, drop=() if key else ("LANGSMITH_API_KEY", "LANGSMITH_ENDPOINT"))
+    model = tomllib.loads(text)["env"].get("KF_MODEL", DEFAULT)  # never write a file that does not parse
+    log.append(f"wrote {path} (your label, {"your LangSmith" if key else "kept on this computer"}, model {model})")
     if not dry:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         path.chmod(0o600)
-    return path
+    return model
+
+
+def can_run(model: str) -> bool:
+    """Whether this machine has the agent or the model package the model needs."""
+    kind, colon, _ = model.partition(":")
+    if kind in PLAN_CLI:
+        return shutil.which(PLAN_CLI[kind]) is not None
+    package = {"azure_openai": "openai", "bedrock": "aws", "bedrock_converse": "aws", "anthropic_bedrock": "aws"}
+    return not colon or importlib.util.find_spec(f"langchain_{package.get(kind, kind)}") is not None
+
+
+def stop_tracing(key: str, dry: bool, log: list[str]) -> None:
+    """Turn off each agent's tracing that uses the factory's saved key. Tracing with another key, and
+    the person's other settings, stay as they are."""
+    for folder in (".claude", ".codex", ".config/opencode"):
+        path = Path.home() / folder / "langsmith.json"
+        data = json.loads(path.read_text()) if path.exists() else {}
+        if data.get("api_key") != key:
+            continue
+        for k in ("api_key", "api_url", "project"):
+            data.pop(k, None)
+        meta = data.pop("metadata", {})
+        meta.pop("user", None)
+        data |= {"enabled": False} | ({"metadata": meta} if meta else {})
+        if not dry:
+            path.write_text(json.dumps(data, indent=2) + "\n")
+        log.append(f"wrote {path} (tracing off)")
+        cfg = path.with_name("opencode.json")
+        if cfg.exists():
+            conf = json.loads(cfg.read_text())
+            conf["plugins"] = [p for p in conf.get("plugins", [])
+                               if p not in (OPENCODE_PLUGIN, {"package": OPENCODE_PLUGIN})]
+            if not dry:
+                cfg.write_text(json.dumps(conf, indent=2) + "\n")
+            log.append(f"wrote {cfg} (tracing plugin removed)")
 
 
 def tracing_file(email: str, key: str, endpoint: str, project: str) -> dict:
@@ -177,15 +218,22 @@ def nightly(dry: bool, log: list[str], hour: int = 3, minute: int = 17) -> None:
 def setup(email: str, key: str = "", endpoint: str = "https://api.smith.langchain.com", company: str = "",
           only: list[str] | None = None, dry: bool = False, run_nightly: bool = False) -> list[str]:
     log: list[str] = []
-    write_config(email, key, endpoint, company, dry, log)
-    found = [a for a in (only or AGENTS) if shutil.which(a)]
+    config = HOME / "kf.toml"
+    saved = tomllib.loads(config.read_text()).get("env", {}).get("LANGSMITH_API_KEY") if config.exists() else None
+    if saved and not key:  # switching to this computer only; done first, while the key is still saved
+        stop_tracing(saved, dry, log)
+    model = write_config(email, key, endpoint, company, dry, log)
+    found =[a for a in (only or AGENTS) if shutil.which(a)]
     for name in found:
         log.append(f"-- {name}")
         AGENTS[name](email, key, endpoint, dry, log)
     if not found:
         log.append("No Claude Code, Codex or OpenCode found on this machine.")
-    if run_nightly:
+    if run_nightly and can_run(model):
         nightly(dry, log)
+    elif run_nightly:
+        log.append(f"The nightly run is NOT scheduled: nothing here can run it with the model {model}. Install "
+                   "Claude Code, Codex or Cursor, or that model's LangChain package, then run setup again with --nightly.")
     os.environ.setdefault("KF_PERSON", email)
     if dry:
         return [ln.replace("wrote ", "would write ", 1) for ln in log] + ["Dry run: nothing was changed."]

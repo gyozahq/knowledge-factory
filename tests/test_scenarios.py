@@ -48,6 +48,7 @@ def ls(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))  # never this machine's own chats or tracer logs
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.delenv("KF_PERSON", raising=False)
+    monkeypatch.delenv("KF_TRACE_PERSON", raising=False)
     return FakeLangSmith()
 
 
@@ -365,6 +366,7 @@ def test_setup_connects_every_agent_and_keeps_the_config_valid(monkeypatch, tmp_
 
 
 def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_path):
+    import json
     import tomllib
 
     from knowledge_factory import flags, hub, views
@@ -372,10 +374,20 @@ def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_pat
     from knowledge_factory.loop import watch
 
     monkeypatch.setattr(s, "HOME", tmp_path / "home")
+    monkeypatch.setattr(s.shutil, "which", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(s, "_run", lambda *a: True)
+    s.setup("maya", "factory-key")  # first with LangSmith, then switched to this computer only
+    own = tmp_path / ".codex/langsmith.json"
+    own.write_text('{"enabled": true, "api_key": "their-own-key"}')
     monkeypatch.setattr(s.shutil, "which", lambda name: None)
     s.setup("maya")
     env = tomllib.loads((tmp_path / "home/kf.toml").read_text())["env"]
-    assert env["KF_STORE"] == "local" and "LANGSMITH_API_KEY" not in env
+    assert env["KF_STORE"] == "local" and not {"LANGSMITH_API_KEY", "LANGSMITH_ENDPOINT"} & set(env)
+    for folder in (".claude", ".config/opencode"):
+        assert json.loads((tmp_path / folder / "langsmith.json").read_text()) == {"enabled": False}
+    assert s.OPENCODE_PLUGIN not in (tmp_path / ".config/opencode/opencode.json").read_text()
+    assert json.loads(own.read_text()) == {"enabled": True, "api_key": "their-own-key"}
+    assert any("NOT scheduled" in ln for ln in s.setup("maya", dry=True, run_nightly=True))
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
