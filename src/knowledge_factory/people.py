@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from .config import Org, agent_name, label_scope, synced_projects
@@ -114,10 +115,12 @@ def waiting(org: Org, store: Store, who: str) -> list[dict]:
     scopes = ["org", *[f"team:{t}" for t in org.teams(who)], *[f"project:{p}" for p in synced_projects()],
               f"person:{who}", *[f"agent:{a}" for a in org.agents]]
     out = []
-    for scope in scopes:
-        if who not in org.approvers(scope):
-            continue
-        latest, prod = store.kb(scope).pull(), _production(store, scope)
+    mine = [s for s in scopes if who in org.approvers(s)]
+    for scope in mine:
+        store.kb(scope)  # opened here, one by one, so the readers below share them
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        versions = list(pool.map(lambda s: (store.kb(s).pull(), _production(store, s)), mine))
+    for scope, (latest, prod) in zip(mine, versions, strict=True):
         if latest.commit is None or latest.commit == prod.commit:
             continue
         test = json.loads(latest.files[PENDING]) if PENDING in latest.files else None
