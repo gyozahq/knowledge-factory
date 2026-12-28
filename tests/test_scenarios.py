@@ -393,6 +393,7 @@ def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_pat
     watch(curator(f"{mine}/skills/fiscal-year/SKILL.md"), ORG, store, reader=reader)
     people.pull_here(ORG, store, MAYA, "codex", tmp_path / "next-chat")
     assert (tmp_path / "next-chat/.agents/skills/fiscal-year").exists()  # the next chat starts with the lesson
+    assert "Prefers short answers." in (tmp_path / "next-chat/AGENTS.md").read_text()  # and with what was just noted
 
     kb = store.kb(mine)
     first = kb.pull()

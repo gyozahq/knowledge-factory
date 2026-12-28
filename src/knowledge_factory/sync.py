@@ -20,8 +20,9 @@ TARGETS = {"claude": ("CLAUDE.md", ".claude/skills"), "codex": ("AGENTS.md", ".a
 # Inside a git repo the knowledge goes to files git never commits, so a person's knowledge stays theirs.
 LOCAL = {"CLAUDE.md": "CLAUDE.local.md", "AGENTS.md": "AGENTS.override.md"}
 FLAG_LINE = ("When this knowledge is missing, wrong or unclear for your task, or a person corrects you, "
-             "call the `flag_knowledge` tool with the topic and what was wrong. Use `recall` to look up "
-             "facts and preferences, and `remember` to save one the person tells you. Do not edit this block.")
+             "call the `flag_knowledge` tool with the topic and what was wrong. This block is not everything they "
+             "told you: call `recall` before you guess, ask or say you don't know how something is done here. Use "
+             "`remember` to save what the person tells you. Do not edit this block.")
 
 
 def _domain_skill(topic: str, body: str) -> str:
@@ -60,6 +61,12 @@ def preferences(memories: dict[str, dict] | None) -> list[str]:
             for p in (data or {}).get("profile", {}).get("preferences", [])]
 
 
+def recent(memories: dict[str, dict] | None, most: int = 10) -> list[str]:
+    """The newest notes, which are not yet folded into memory, so a correction reaches the very next chat."""
+    notes = [(n.get("at", ""), scope, n["text"]) for scope, data in (memories or {}).items() for n in (data or {}).get("notes", [])]
+    return [f"({scope}) {said[:400]}" for _, scope, said in sorted(notes, key=lambda n: n[0])[-most:]]
+
+
 def text(snaps: dict[str, Snapshot], full_skills: bool = False, memories: dict[str, dict] | None = None) -> str:
     """The knowledge as instructions. `full_skills` inlines every workflow and domain topic (used
     when replaying)."""
@@ -75,6 +82,9 @@ def text(snaps: dict[str, Snapshot], full_skills: bool = False, memories: dict[s
     prefs = preferences(memories)
     if prefs:
         parts.append("## How to work with this person\n\n" + "\n".join(f"- {p}" for p in prefs))
+    notes = recent(memories)
+    if notes:
+        parts.append("## Noted recently\n\n" + "\n".join(f"- {n}" for n in notes))
     sk = skills(snaps)
     if sk and full_skills:
         parts += [f"## Skill: {n}\n\n{files.get('SKILL.md', '').strip()}" for n, files in sorted(sk.items())]
