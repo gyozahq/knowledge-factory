@@ -376,7 +376,8 @@ def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_pat
     monkeypatch.setattr(s, "HOME", tmp_path / "home")
     monkeypatch.setattr(s.shutil, "which", lambda name: f"/bin/{name}")
     monkeypatch.setattr(s, "_run", lambda *a: True)
-    s.setup("maya", "factory-key")  # first with LangSmith, then switched to this computer only
+    s.setup("maya", "old-key")  # first with LangSmith, then switched to this computer only
+    s.setup("maya", "factory-key", only=["claude"])  # OpenCode still has the old key
     own = tmp_path / ".codex/langsmith.json"
     own.write_text('{"enabled": true, "api_key": "their-own-key"}')
     monkeypatch.setattr(s.shutil, "which", lambda name: None)
@@ -388,6 +389,7 @@ def test_learning_works_on_one_computer_with_no_account(ls, monkeypatch, tmp_pat
     assert s.OPENCODE_PLUGIN not in (tmp_path / ".config/opencode/opencode.json").read_text()
     assert json.loads(own.read_text()) == {"enabled": True, "api_key": "their-own-key"}
     assert any("NOT scheduled" in ln for ln in s.setup("maya", dry=True, run_nightly=True))
+    assert "KF_UNTESTED" not in env  # comes with local mode, so it ends when the person goes back to LangSmith
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)

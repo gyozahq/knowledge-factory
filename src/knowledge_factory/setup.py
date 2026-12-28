@@ -79,7 +79,7 @@ def write_config(email: str, key: str, endpoint: str, company: str, dry: bool, l
     if key:
         env |= {"LANGSMITH_API_KEY": key, "LANGSMITH_ENDPOINT": endpoint, "KF_STORE": "langsmith", "KF_CHAT_SOURCE": "auto"}
     else:
-        env |= {"KF_STORE": "local", "KF_CHAT_SOURCE": "local", "KF_UNTESTED": "1"}
+        env |= {"KF_STORE": "local", "KF_CHAT_SOURCE": "local"}
     plan = next((a for a, cli in PLAN_CLI.items() if shutil.which(cli)), None)
     if "KF_MODEL" not in tomllib.loads(text).get("env", {}) and plan:
         env["KF_MODEL"] = plan  # the nightly run uses the person's own agent plan, not a small local model
@@ -103,16 +103,17 @@ def can_run(model: str) -> bool:
 
 
 def stop_tracing(key: str, dry: bool, log: list[str]) -> None:
-    """Turn off each agent's tracing that uses the factory's saved key. Tracing with another key, and
-    the person's other settings, stay as they are."""
-    for folder in (".claude", ".codex", ".config/opencode"):
+    """Turn off each agent's tracing that the factory set up: it has the saved key, or every field the
+    factory writes, whatever the key. Other tracing, and the person's other settings, stay as they are."""
+    for folder, project in ((".claude", "claude-code"), (".codex", "codex"), (".config/opencode", "opencode")):
         path = Path.home() / folder / "langsmith.json"
         data = json.loads(path.read_text()) if path.exists() else {}
-        if data.get("api_key") != key:
+        meta = data.get("metadata") or {}
+        ours = data.get("project") == project and data.get("api_key") and data.get("api_url") and meta.get("user")
+        if data.get("api_key") != key and not ours:
             continue
-        for k in ("api_key", "api_url", "project"):
+        for k in ("api_key", "api_url", "project", "metadata"):
             data.pop(k, None)
-        meta = data.pop("metadata", {})
         meta.pop("user", None)
         data |= {"enabled": False} | ({"metadata": meta} if meta else {})
         if not dry:
@@ -223,7 +224,7 @@ def setup(email: str, key: str = "", endpoint: str = "https://api.smith.langchai
     if saved and not key:  # switching to this computer only; done first, while the key is still saved
         stop_tracing(saved, dry, log)
     model = write_config(email, key, endpoint, company, dry, log)
-    found =[a for a in (only or AGENTS) if shutil.which(a)]
+    found = [a for a in (only or AGENTS) if shutil.which(a)]
     for name in found:
         log.append(f"-- {name}")
         AGENTS[name](email, key, endpoint, dry, log)
