@@ -146,6 +146,11 @@ def dream_whole(mem: Memory, model, level: str, data: dict, callbacks=()) -> dic
 
 def dream(mem: Memory, model, level: str, manager=None, callbacks=()) -> dict:
     """Fold the day's notes into the level's memory with LangMem, then clear the notes."""
+    import sys
+
+    import meteorjson
+
+    sys.modules.setdefault("orjson", meteorjson)  # langmem asks for orjson, which this package replaces
     from langmem import create_memory_manager
 
     from .subscription import Plan
